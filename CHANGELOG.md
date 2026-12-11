@@ -1,3 +1,12 @@
+## 4.11
+
+### Fixed (Kafka 3.x broker with IBP below 2.8, e.g. during a rolling upgrade)
+- Fetch no longer sends v13+ (topic IDs) when a topic's ID is unknown — falls back to v12 (topic names) instead of sending a zero topic ID that the broker refuses
+- Fetch responses with a top-level error are no longer dropped — the error is logged and passed to each partition, so the consumer refreshes metadata and re-subscribes
+- Fetch v13+ responses are mapped back by the topic IDs the request sent; an unresolvable topic ID is logged instead of silently ignored
+- Cached topic IDs are dropped when metadata returns none for the topic, or when a broker answers `UnknownTopicId` / `InconsistentTopicId`, so fetch falls back to topic names instead of repeating a refused ID
+- Added error codes `UnknownTopicId` (100) and `InconsistentTopicId` (103)
+
 ## 4.10
 
 ### Added (KIP-899 Re-bootstrap, KIP-390 Compression Level)
