@@ -13,7 +13,7 @@ describe('Fetch topic ID fallback (IBP < 2.8)', function () {
     var protocol, client, warnings;
 
     function fakeConnection(fetchMax, respond) {
-        var conn = { apiVersions: {}, sentVersions: [] };
+        var conn = { apiVersions: {}, sentVersions: [], equal: function () { return true; }, close: function () {} };
         conn.apiVersions[globals.API_KEYS.FetchRequest] = { min: 0, max: fetchMax };
         conn.send = function (correlationId, buffer) {
             var apiVersion = buffer.readInt16BE(2);
@@ -150,7 +150,8 @@ describe('Fetch topic ID fallback (IBP < 2.8)', function () {
             client.brokerConnections[1] = fakeConnection(16, function (cid) { return fetchResponseV16(cid, null); });
             client.topicIds['my-topic'] = topicId;
 
-            return client.fetchRequest(request('my-topic')).then(function () {
+            return client.fetchRequest(request('my-topic')).then(function (results) {
+                results.length.should.equal(0);
                 warnings.length.should.equal(1);
                 warnings[0].should.contain('unknown topic ID');
             });
@@ -192,14 +193,14 @@ describe('Fetch topic ID fallback (IBP < 2.8)', function () {
         });
     });
 
-    describe('metadata topic ID cache', function () {
-        function metadataWith(topicId) {
-            return {
-                broker: [{ nodeId: 1, host: '127.0.0.1', port: 9092 }],
-                topicMetadata: [{ topicName: 'my-topic', topicId: topicId, partitionMetadata: [{ partitionId: 0, leader: 1 }] }]
-            };
-        }
+    function metadataWith(topicId) {
+        return {
+            broker: [{ nodeId: 1, host: '127.0.0.1', port: 9092 }],
+            topicMetadata: [{ topicName: 'my-topic', topicId: topicId, partitionMetadata: [{ partitionId: 0, leader: 1 }] }]
+        };
+    }
 
+    describe('metadata topic ID cache', function () {
         beforeEach(function () {
             client.brokerConnections[1] = { equal: function () { return true; }, apiVersions: {}, close: function () {} };
         });
@@ -224,6 +225,51 @@ describe('Fetch topic ID fallback (IBP < 2.8)', function () {
                 (client.topicIds['my-topic'] === undefined).should.equal(true);
                 (client.topicNames[topicId] === undefined).should.equal(true);
                 client._capVersionForTopicIds(16, 13, [{ topicName: 'my-topic' }]).should.equal(12);
+            });
+        });
+
+        it('should ask metadata v12 by topic name only, even with a cached topic ID', function () {
+            var topicId = '550e8400-e29b-41d4-a716-446655440000';
+            var sent;
+            var conn = { apiVersions: {} };
+            conn.apiVersions[globals.API_KEYS.MetadataRequest] = { min: 0, max: 12 };
+            client.initialBrokers = [conn];
+            client.topicIds['my-topic'] = topicId;
+            client._sendToAnyBroker = function (correlationId, buffer) {
+                sent = buffer;
+                return Promise.resolve();
+            };
+
+            return client.metadataRequest(['my-topic']).then(function () {
+                sent.readInt16BE(2).should.equal(12);
+                sent.indexOf(Buffer.from(topicId.replace(/-/g, ''), 'hex')).should.equal(-1);
+                sent.indexOf(Buffer.from('my-topic')).should.be.above(-1);
+            });
+        });
+
+        it('should not cache again a topic ID a broker refused', function () {
+            var topicId = '550e8400-e29b-41d4-a716-446655440000';
+            client.topicIds['my-topic'] = topicId;
+            client.topicNames[topicId] = 'my-topic';
+            client._forgetTopicId('my-topic', true);
+            client.metadataRequest = function () { return Promise.resolve(metadataWith(topicId)); };
+
+            return client.updateMetadata(['my-topic']).then(function () {
+                (client.topicIds['my-topic'] === undefined).should.equal(true);
+                client._capVersionForTopicIds(16, 13, [{ topicName: 'my-topic' }]).should.equal(12);
+            });
+        });
+
+        it('should cache a different topic ID after a refused one (topic re-created)', function () {
+            var oldId = '550e8400-e29b-41d4-a716-446655440000';
+            var newId = '660e8400-e29b-41d4-a716-446655440000';
+            client.topicIds['my-topic'] = oldId;
+            client._forgetTopicId('my-topic', true);
+            client.metadataRequest = function () { return Promise.resolve(metadataWith(newId)); };
+
+            return client.updateMetadata(['my-topic']).then(function () {
+                client.topicIds['my-topic'].should.equal(newId);
+                (client.refusedTopicIds['my-topic'] === undefined).should.equal(true);
             });
         });
     });
@@ -259,6 +305,35 @@ describe('Fetch topic ID fallback (IBP < 2.8)', function () {
                 clearTimeout(consumer._fetchTimeout);
                 consumer._updateSubscription.should.have.been.calledWith('my-topic', 0);
                 consumer.client.warn.callCount.should.equal(1);
+            });
+        });
+
+        it('should stay on Fetch v12 after UnknownTopicId even when metadata still returns the ID', function () {
+            var topicId = '550e8400-e29b-41d4-a716-446655440000';
+            var consumer = Object.create(BaseConsumer.prototype);
+            var conn = fakeConnection(16, function (cid, apiVersion) {
+                return apiVersion === 16 ? fetchResponseV16(cid, topicId, 100) : fetchResponseV12(cid, 0);
+            });
+
+            client.brokerConnections[1] = conn;
+            client.topicIds['my-topic'] = topicId;
+            client.topicNames[topicId] = 'my-topic';
+            // the metadata broker already knows the ID, the partition leader does not (Window 2 rolling restart)
+            client.metadataRequest = sinon.stub().returns(Promise.resolve(metadataWith(topicId)));
+
+            consumer.options = { handlerConcurrency: 10, idleTimeout: 1000 };
+            consumer.idleTimeout = 1000;
+            consumer._closed = true; // run _fetch by hand, no timer loop
+            consumer.client = client;
+            consumer.subscriptions = { 'my-topic:0': { topic: 'my-topic', partition: 0, leader: 1, offset: 5, maxBytes: 1024 } };
+            consumer.subscribe = sinon.stub().returns(Promise.resolve());
+
+            return consumer._fetch().then(function () {
+                client.metadataRequest.callCount.should.equal(1);
+                consumer.subscribe.should.have.been.calledWith('my-topic', 0, { offset: 5 });
+                return consumer._fetch();
+            }).then(function () {
+                conn.sentVersions.should.eql([16, 12]);
             });
         });
     });

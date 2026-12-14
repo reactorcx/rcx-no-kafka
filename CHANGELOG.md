@@ -5,6 +5,8 @@
 - Fetch responses with a top-level error are no longer dropped — the error is logged and passed to each partition, so the consumer refreshes metadata and re-subscribes
 - Fetch v13+ responses are mapped back by the topic IDs the request sent; an unresolvable topic ID is logged instead of silently ignored
 - Cached topic IDs are dropped when metadata returns none for the topic, or when a broker answers `UnknownTopicId` / `InconsistentTopicId`, so fetch falls back to topic names instead of repeating a refused ID
+- A topic ID a broker refused is not cached again from metadata, unless metadata returns a different ID for the topic
+- Metadata v12/v13 requests ask by topic name only, as the Java client does — a 3.x broker drops the name-only topics of a request when any topic in it carries an ID
 - Added error codes `UnknownTopicId` (100) and `InconsistentTopicId` (103)
 
 ## 4.10
