@@ -137,6 +137,32 @@ describe('Client (unit)', function () {
         });
     });
 
+    [0, 1].forEach(function (codec) {
+        it('should preserve epoch zero and the actual batch maximum when producing with codec ' + codec, function () {
+            var c = makeClient(), batches;
+            var messages = [0, 200, 0].map(function (ts) {
+                return { topic: 't', partition: 0, leader: 1, message: { timestamp: ts, value: 'v' } };
+            });
+            c.options.requiredAcks = 0;
+            c.brokerConnections[1] = fakeConn('b:1', function (id, buf) {
+                // Produce v3, one topic and partition
+                var raw = c.protocol.read(buf).skip(8).string('clientId').string('txnId')
+                    .skip(10).string('topic').skip(8).bytes('batch').result.batch;
+                batches = c.protocol.read(raw).RecordBatch(null, raw.length).result;
+                return Promise.resolve();
+            });
+            c.brokerConnections[1].apiVersions = { 0: { min: 0, max: 3 } };
+            return c.produceRequest(messages, codec).then(function () {
+                batches[0].header.codec.should.equal(codec);
+                batches[0].header.firstTimestamp.should.equal(0);
+                batches[0].header.maxTimestamp.should.equal(200);
+                return c._decompressRecordBatches(batches, 0);
+            }).then(function (r) {
+                r.messageSet.map(function (m) { return m.message.timestamp; }).should.eql([0, 200, 0]);
+            });
+        });
+    });
+
     describe('legacy MessageSet compression', function () {
         it('should give the inner messages of a magic-1 wrapper their absolute offsets', function () {
             var c = makeClient();

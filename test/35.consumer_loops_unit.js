@@ -71,17 +71,14 @@ describe('Consumer loops (unit)', function () {
 
         it('should not re-wrap the handler on every re-subscribe', function () {
             var c = new Kafka.SimpleConsumer({ clientId: 'unit-consumer' });
-            var handler = noop, i;
+            var first;
             sinon.stub(c.client, 'findLeader').returns(Promise.resolve(0));
-            function again() {
-                return c.subscribe('t', 0, { offset: 5 }, handler).then(function () {
-                    handler = c.subscriptions['t:0'].handler; // what _updateSubscription passes back
-                });
-            }
-            return again().then(function () {
-                var first = handler, p = Promise.resolve();
-                for (i = 0; i < 3; i++) { p = p.then(again); }
-                return p.then(function () { handler.should.equal(first); });
+            sinon.stub(c.client, 'updateMetadata').returns(Promise.resolve());
+            return c.subscribe('t', 0, { offset: 5 }, noop).then(function () {
+                first = c.subscriptions['t:0'].handler;
+                return c._updateSubscription('t', 0);
+            }).then(function () {
+                c.subscriptions['t:0'].handler.should.equal(first);
             });
         });
 
@@ -107,12 +104,37 @@ describe('Consumer loops (unit)', function () {
             results.push({ topic: 'u', partition: 0, error: errors.byName('LeaderNotAvailable') });
             sinon.stub(c.client, 'fetchRequest').returns(Promise.resolve(results));
             sinon.stub(c.client, 'updateMetadata').callsFake(function () { return Promise.resolve(); });
-            sinon.stub(c, 'subscribe').returns(Promise.resolve());
+            sinon.stub(c.client, 'findLeader').returns(Promise.resolve(2));
             p = c._fetch();
             c._closed = true;
             return p.then(function () {
                 c.client.updateMetadata.args.should.eql([[['t']], [['u']]]); // was one per partition
-                c.subscribe.callCount.should.equal(26);
+                c.client.findLeader.callCount.should.equal(26);
+                c.subscriptions['t:0'].leader.should.equal(2);
+                c.subscriptions['t:0'].maxBytes.should.equal(1024);
+            });
+        });
+
+        it('should unsubscribe without metadata and ignore an outstanding leader lookup', function () {
+            var c = new Kafka.SimpleConsumer({ clientId: 'unit-consumer' });
+            sinon.stub(c.client, 'updateMetadata').returns(Promise.resolve());
+            sinon.stub(c.client, 'findLeader').returns(Promise.resolve(1));
+            return c.subscribe('t', [0, 1], { offset: 5 }, noop).then(function () {
+                c.client.findLeader.callsFake(function () {
+                    return c.unsubscribe('t').then(function () { return 2; });
+                });
+                return c._updateSubscription('t', 0);
+            }).then(function () {
+                c.subscriptions.should.eql({});
+            });
+        });
+
+        it('should send an explicit timestamp of zero to ListOffsets', function () {
+            var c = new Kafka.SimpleConsumer({ clientId: 'unit-consumer' });
+            sinon.stub(c.client, 'findLeader').returns(Promise.resolve(1));
+            sinon.stub(c.client, 'offsetRequest').returns(Promise.resolve([{ offset: [10] }]));
+            return c.offset('t', 0, 0).then(function () {
+                c.client.offsetRequest.args[0][0][1][0].partitions[0].time.should.equal(0);
             });
         });
 
@@ -2026,7 +2048,11 @@ describe('Consumer loops (unit)', function () {
             gc.generationId = 1;
             gc.strategyName = 'S';
             gc.strategies = { S: { strategy: new Kafka.DefaultAssignmentStrategy(), handler: noop } };
-            gc.members = [{ id: 'me', subscriptions: ['known', 'missing'], metadata: null }];
+            gc._cooperative = true;
+            gc.members = [
+                { id: 'me', subscriptions: ['known'], version: 1 },
+                { id: 'other', subscriptions: ['missing'], version: 1 }
+            ];
             gc.topics = ['known'];
             gc.client.topicMetadata = { known: { 0: { partitionId: 0 } } };
 
@@ -2037,7 +2063,10 @@ describe('Consumer loops (unit)', function () {
             sinon.stub(gc.client, 'syncConsumerGroupRequest').returns(Promise.resolve({ memberAssignment: { partitionAssignment: [] } }));
 
             return gc._syncGroup().then(function () {
+                var assignments = gc.client.syncConsumerGroupRequest.args[0][3];
                 updateArgs.should.eql(['known', 'missing']);
+                assignments.map(function (a) { return a.memberId; }).should.eql(['me', 'other']);
+                assignments[1].memberAssignment.partitionAssignment.should.eql([]);
             });
         });
     });
@@ -2174,6 +2203,27 @@ describe('Consumer loops (unit)', function () {
                     gc.subscribe.callCount.should.equal(1);
                     unhandled.should.have.length(0);
                 });
+            });
+        });
+
+        it('should revoke cooperative subscriptions when rejoining with a new member ID', function () {
+            var gc = new Kafka.GroupConsumer({ clientId: 'unit-gc', groupId: 'gc-unit-rejoin' });
+            gc._cooperative = true;
+            gc.memberId = 'old';
+            gc.ownedPartitions = [{ topic: 't', partitions: [0] }];
+            gc.subscriptions['t:0'] = { topic: 't', partition: 0, offset: 5, handler: noop };
+            gc._onPartitionsRevoked = sinon.spy();
+            gc.strategyName = 'S';
+            gc.strategies = { S: { handler: noop } };
+            sinon.stub(gc.client, 'updateGroupCoordinator').returns(Promise.resolve());
+            sinon.stub(gc, '_rejoin').callsFake(function () {
+                gc.memberId = 'new';
+                return gc._updateSubscriptions([]);
+            });
+            sinon.stub(gc, '_runHeartbeat').returns(Promise.resolve());
+            return gc._fullRejoin().then(function () {
+                gc.subscriptions.should.eql({});
+                gc._onPartitionsRevoked.args.should.eql([[[{ topic: 't', partition: 0 }]]]);
             });
         });
 

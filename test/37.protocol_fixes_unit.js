@@ -71,6 +71,16 @@ describe('Protocol fixes (unit)', function () {
         });
     });
 
+    it('should write compact batch lengths across varint boundaries and buffer growth', function () {
+        [0, 65, 66, 16321, 16322, 300000].forEach(function (size) {
+            var batch = { compressedRecords: Buffer.alloc(size, 7), firstTimestamp: 123, codec: 1, recordCount: 1 };
+            var raw = Buffer.from(protocol.write().RecordBatch(batch).result);
+            var expected = Buffer.from(protocol.write().Int32BE(2).compactBytes(raw).TaggedFields().result);
+            var writer = new Protocol({ bufferSize: 8192 });
+            writer.write().ProduceRequestV9PartitionItem({ partition: 2, batch: batch }).result.equals(expected).should.equal(true);
+        });
+    });
+
     describe('RecordBatch CRC verification', function () {
         function writeBatch() {
             return protocol.write().RecordBatch({

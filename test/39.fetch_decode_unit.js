@@ -88,6 +88,18 @@ describe('Fetch RecordBatch decoding (unit)', function () {
         });
     });
 
+    it('should skip already consumed offsets in a compressed legacy message set', function () {
+        var inner = Buffer.from(protocol.write().MessageSet([40, 41].map(function (offset) {
+            return { offset: offset, message: { value: Buffer.from('v') } };
+        })).result);
+        var wrapper = Buffer.from(protocol.write().MessageSet([
+            { offset: 41, message: { attributes: { codec: 1 }, value: zlib.gzipSync(inner) } }
+        ]).result);
+        return fetch(response([wrapper]), 41).then(function (p) {
+            offsets(p).should.eql([41]);
+        });
+    });
+
     it('should not deliver transaction markers', function () {
         return fetch(response([
             batch({ base: 200, recs: records(2), pid: 7, txn: true }),

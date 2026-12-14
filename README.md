@@ -93,7 +93,7 @@ return producer.send(messages, {
 
 ### Batching (grouping) produce requests
 
-Accumulate messages into single batch until their total size is >= 1024 bytes or 100ms timeout expires (overwrite Producer constructor options):
+These calls share a batch until one partition reaches 1024 bytes of values or 100 ms elapse. Strings count as UTF-8 bytes.
 
 ```javascript
 producer.send(messages, {
@@ -213,7 +213,7 @@ return producer.init().then(function () {
 
 Notes on idempotent mode:
 * Idempotent (and transactional) sends are serialized — at most one produce request is in flight at a time — so stamped sequence numbers reach the broker in order. This trades some throughput for correctness, matching the Java client's safe behavior.
-* Retries resend the original sequence numbers so the broker can deduplicate. Do not re-send the same message *object* until its `send()` promise has settled (re-sending the same content as a new object is always fine).
+* Each occurrence of a message gets its own sequence number, even if you reuse the same object. Retries keep the original sequence number so the broker can deduplicate. The producer references the message payload until `send()` settles, so leave its contents unchanged until then.
 * If an attempt fails with an unknown outcome, the producer automatically re-initializes its producer id before the next send to obtain a fresh sequence space.
 
 ### Transactional Producer
@@ -491,7 +491,7 @@ consumer.init({
 });
 ```
 
-Cooperative rebalancing uses a two-phase approach: in phase 1 the leader identifies which partitions need to move and tells their current owners to give them up. In phase 2, freed partitions are assigned to their new owners. Partitions that are not moving continue being consumed throughout.
+During a cooperative rebalance the leader first tells current owners which partitions to release, then assigns those partitions to their new owners. Consumers keep fetching their other partitions. If a consumer loses membership and rejoins from scratch, it revokes all previous subscriptions before requesting a new assignment.
 
 This is a client-side-only feature and works with any Kafka broker version supported by no-kafka.
 

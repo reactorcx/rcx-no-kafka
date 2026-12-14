@@ -94,21 +94,22 @@ describe('Producer (unit)', function () {
             });
         });
 
-        it('should re-stamp a message object that is sent again after its batch settled', function () {
+        it('should stamp each occurrence of a reused message independently, including within one batch', function () {
             var p = makeIdempotentProducer();
             var message = { topic: 't', partition: 0, message: { value: 'a' } };
             var sequences = [];
 
             sinon.stub(p.client, 'produceRequest').callsFake(function (requests) {
-                sequences.push(requests[0]._baseSequence);
+                sequences.push(requests.map(function (r) { return r._baseSequence; }));
                 return Promise.resolve([{ topic: 't', partition: 0, offset: 0 }]);
             });
 
-            return p.send(message, { retries: FAST_RETRIES }).then(function () {
+            return p.send([message, message], { retries: FAST_RETRIES }).then(function () {
                 return p.send(message, { retries: FAST_RETRIES });
             }).then(function () {
-                sequences.should.eql([0, 1]);
+                sequences.should.eql([[0, 1], [2]]);
                 message.should.not.have.property('_baseSequence');
+                message.should.not.have.property('leader');
             });
         });
     });
@@ -660,7 +661,7 @@ describe('Producer (unit)', function () {
             return Promise.resolve(requests.map(function (r) { return { topic: r.topic, partition: r.partition, offset: 0 }; }));
         }
 
-        it('should retry a partition whose leader lookup partly failed as one batch, in order', function () {
+        it('should look up the leader once per partition per attempt and retry the whole partition in order', function () {
             var p = new Kafka.Producer({ clientId: 'producer-unit' });
             var calls = [], lookups = 0;
             var msgs = [0, 1, 2, 3, 4].map(function (i) { return { topic: 't', partition: 0, message: { value: 'm' + i } }; });
@@ -668,7 +669,7 @@ describe('Producer (unit)', function () {
             sinon.stub(p.client, 'updateMetadata').returns(Promise.resolve());
             sinon.stub(p.client, 'findLeader').callsFake(function () {
                 lookups++;
-                return lookups === 3 ? Promise.reject(errors.byName('LeaderNotAvailable')) : Promise.resolve(0);
+                return lookups === 1 ? Promise.reject(errors.byName('LeaderNotAvailable')) : Promise.resolve(0);
             });
             sinon.stub(p.client, 'produceRequest').callsFake(function (requests) {
                 calls.push(requests.map(function (r) { return r.message.value; }));
@@ -676,6 +677,7 @@ describe('Producer (unit)', function () {
             });
 
             return p.send(msgs, { retries: FAST_RETRIES }).then(function (result) {
+                lookups.should.equal(2);
                 calls.should.eql([['m0', 'm1', 'm2', 'm3', 'm4']]); // never split, never duplicated
                 result.filter(function (r) { return r.error; }).should.eql([]);
             });
@@ -684,12 +686,12 @@ describe('Producer (unit)', function () {
         it('should not resend messages already queued for retry when the produce also fails', function () {
             var p = new Kafka.Producer({ clientId: 'producer-unit' });
             var calls = [], lookups = 0;
-            var msgs = [0, 1, 2, 3, 4].map(function (i) { return { topic: 't', partition: 0, message: { value: 'm' + i } }; });
+            var msgs = [0, 1, 2, 3, 4].map(function (i) { return { topic: 't', partition: i % 2, message: { value: 'm' + i } }; });
 
             sinon.stub(p.client, 'updateMetadata').returns(Promise.resolve());
             sinon.stub(p.client, 'findLeader').callsFake(function () {
                 lookups++;
-                return lookups === 3 ? Promise.reject(errors.byName('LeaderNotAvailable')) : Promise.resolve(0);
+                return lookups === 2 ? Promise.reject(errors.byName('LeaderNotAvailable')) : Promise.resolve(0);
             });
             sinon.stub(p.client, 'produceRequest').callsFake(function (requests) {
                 calls.push(requests.map(function (r) { return r.message.value; }));
@@ -700,7 +702,28 @@ describe('Producer (unit)', function () {
             });
 
             return p.send(msgs, { retries: FAST_RETRIES }).then(function () {
-                calls.forEach(function (c) { c.should.eql(['m0', 'm1', 'm2', 'm3', 'm4']); }); // no duplicates, in order
+                calls.should.eql([['m0', 'm2', 'm4'], ['m1', 'm3', 'm0', 'm2', 'm4']]);
+                lookups.should.equal(4);
+            });
+        });
+
+        it('should keep explicit and unassigned records together when the topic is initially unknown', function () {
+            var p = makeIdempotentProducer(), calls = [];
+            sinon.stub(p.client, 'getTopicPartitions').onFirstCall().callsFake(function () {
+                return Promise.reject(errors.byName('UnknownTopicOrPartition'));
+            }).onSecondCall().returns(Promise.resolve([{ partitionId: 0 }]));
+            sinon.stub(p.client, 'updateMetadata').returns(Promise.resolve());
+            sinon.stub(p.partitioner, 'partition').returns(Promise.resolve(0));
+            sinon.stub(p.client, 'produceRequest').callsFake(function (requests) {
+                calls.push(requests.map(function (r) { return [r.message.value, r._baseSequence]; }));
+                return Promise.resolve([{ topic: 't', partition: 0, offset: 0 }]);
+            });
+
+            return p.send([
+                { topic: 't', message: { value: 'first' } },
+                { topic: 't', partition: 0, message: { value: 'second' } }
+            ], { retries: FAST_RETRIES }).then(function () {
+                calls.should.eql([[['first', 0], ['second', 1]]]);
             });
         });
 
@@ -1136,12 +1159,20 @@ describe('Producer (unit)', function () {
             sinon.stub(p.client, 'getTopicPartitions').returns(Promise.resolve([{ partitionId: 0, error: { code: 'NoError' } }]));
             sinon.stub(p.client, 'produceRequest').callsFake(function (requests) {
                 var bytes = {};
-                requests.forEach(function (r) { bytes[r.topic + ':' + r.partition] = (bytes[r.topic + ':' + r.partition] || 0) + r.message.value.length; });
+                requests.forEach(function (r) { bytes[r.topic + ':' + r.partition] = (bytes[r.topic + ':' + r.partition] || 0) + Buffer.byteLength(r.message.value); });
                 sent.push(bytes);
                 return Promise.resolve(requests.map(function (r) { return { topic: r.topic, partition: r.partition, offset: 0 }; }));
             });
             return p;
         }
+
+        it('should count UTF-8 bytes when rolling a batch over', function () {
+            var sent = [], p = sizingProducer(5, sent);
+            function send() { return p.send({ topic: 't', partition: 0, message: { value: '字' } }); }
+            return Promise.all([send(), send(), p.flush()]).then(function () {
+                sent.should.eql([{ 't:0': 3 }, { 't:0': 3 }]);
+            });
+        });
 
         it('should send a partition\'s batch before a record would take it past batch.size, as Java does', function () {
             var sent = [], p = sizingProducer(100, sent), sends;
