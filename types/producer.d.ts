@@ -1,23 +1,26 @@
 import * as tls from "tls";
 import * as Kafka from "./kafka";
-import { Client } from "./client";
+import { KafkaError, NoKafkaConnectionError } from "./errors";
 
 export class Producer {
     constructor(options?: ProducerOptions);
     /**
       * Initializes the client for the producer.
       *
-      * @returns {Promise<Client>}
-      *
       * @memberOf Producer
       */
-    init(): Promise<Client>;
+    init(): Promise<void>;
     /**
       * The send can take a single message or an array of messages.
       * It can have options
       * @memberOf Producer
       */
-    send(data: Kafka.Message | Kafka.Message[], options?: SendOptions): Promise<Result[]>;
+    send(data: SendMessage | SendMessage[], options?: SendOptions): Promise<Result[]>;
+    /**
+      * Send out all batches currently waiting on their batch.maxWait timer
+      * and wait for them to settle.
+      */
+    flush(): Promise<void>;
     /**
       * Begin a new transaction. Requires transactionalId option.
       */
@@ -31,7 +34,9 @@ export class Producer {
       */
     abortTransaction(): Promise<void>;
     /**
-      * Send consumer offsets within the current transaction.
+      * Send consumer offsets for groupId within the current transaction. Each offset is the next one
+      * to consume (the last processed + 1), as stored: unlike GroupConsumer.commitOffset(), which
+      * takes the last processed offset and adds 1.
       */
     sendOffsets(offsets: Array<{topic: string, partition: number, offset: number, metadata?: string}>, groupId: string): Promise<void>;
     /**
@@ -98,35 +103,36 @@ export interface ProducerOptions {
       */
     partitioner?: Kafka.DefaultPartitioner;
     /**
-      * retries - controls number of attempts at delay 
-      * between them when produce request fails
+      * retries - controls number of attempts and the delay
+      * between them when a produce request fails
       */
-    retries?: number;
-    /**
-      * attempts - number of total attempts to send the message.
-      * 
-      * defaults to 3
-      */
-    attempts?: number;
-    /**
-      * delay - controls delay between retries, 
-      * the delay is progressive and incrememented 
-      * with each attempt with min value steps up 
-      * to but not exceeding max value
-      */
-    delay?: {
+    retries?: {
         /**
-          * min - minimum delay, used as increment value for next attempts.
-          * 
-          * defaults to 1000ms
+          * attempts - number of total attempts to send the message.
+          *
+          * defaults to 3
           */
-        min?: number;
+        attempts?: number;
         /**
-          * max - maximum delay value.
-          * 
-          * defaults to 3000ms
+          * delay - controls delay between retries,
+          * the delay is progressive and incrememented
+          * with each attempt with min value steps up
+          * to but not exceeding max value
           */
-        max?: number;
+        delay?: {
+            /**
+              * min - minimum delay, used as increment value for next attempts.
+              *
+              * defaults to 1000ms
+              */
+            min?: number;
+            /**
+              * max - maximum delay value.
+              *
+              * defaults to 3000ms
+              */
+            max?: number;
+        }
     }
 
     /**
@@ -148,12 +154,19 @@ export interface ProducerOptions {
       */
     codec?: Kafka.COMPRESSION;
     /**
+      * compressionLevel - codec-specific compression level
+      * (gzip 1-9, zstd 1-22). -1 uses the codec default.
+      *
+      * default: -1
+      */
+    compressionLevel?: number;
+    /**
       * batch - control batching (grouping) of requests
       */
     batch?: {
         /**
-          * size - group messages together into single batch 
-          * until their total size exceeds this value.
+          * size - group messages together until the values
+          * queued for one partition reach this many bytes.
           * Set to 0 to disable batching.
           * 
           * defaults to 16384 bytes.
@@ -161,8 +174,8 @@ export interface ProducerOptions {
         size?: number;
         /**
           * maxWait - send grouped messages after this
-          * amount of milliseconds expire even if their
-          * total size doesn't exceed batch.size yet.
+          * amount of milliseconds expire even if no
+          * partition's messages have reached batch.size yet.
           * Set to 0 to disable batching.
           * 
           * defaults to 10ms.
@@ -173,7 +186,7 @@ export interface ProducerOptions {
       * asyncCompression - boolean, use asynchronouse 
       * compression instead of synchronous.
       * 
-      * defaults to false
+      * defaults to true
       */
     asyncCompression?: boolean;
 
@@ -205,12 +218,29 @@ export interface ProducerOptions {
 }
 
 
+/**
+  * A message to send. Its key may also be a number (or anything with a String form): it is sent,
+  * and hashed by the partitioners, as String(key).
+  */
+export interface SendMessage extends Omit<Kafka.Message, "message"> {
+    message: Omit<Kafka.Message["message"], "key"> & { key?: Buffer | string | number | boolean | object }; // sent as String(key)
+}
+
+/**
+  * One per partition the send() went to. A failed partition (retries exhausted, or a
+  * non-retriable error) has `error` and no `offset`.
+  */
 export interface Result {
     topic: string;
     partition: number;
-    offset: number;
+    offset?: number;
+    error?: KafkaError | NoKafkaConnectionError | Error | null; // null on success, as the broker reports it
 }
 
+/**
+  * Only codec, compressionLevel, retries and batch.size / batch.maxWait apply per send().
+  * The other fields are producer options: send() ignores them (they stay so existing code compiles).
+  */
 export interface SendOptions {
     /**
       * requiredAcks - require acknoledgments for produce request. 
@@ -301,12 +331,16 @@ export interface SendOptions {
       */
     codec?: number; // Kafka.COMPRESSION_NONE | Kafka.COMPRESSION_SNAPPY | Kafka.COMPRESSION_GZIP;
     /**
+      * compressionLevel - codec-specific compression level. -1 uses the codec default.
+      */
+    compressionLevel?: number;
+    /**
       * batch - control batching (grouping) of requests
       */
     batch?: {
         /**
-          * size - group messages together into single 
-          * batch until their total size exceeds this value.
+          * size - group messages together until the values
+          * queued for one partition reach this many bytes.
           * default: 16384 bytes.
           * Set to 0 to disable batching.
           */
@@ -320,9 +354,7 @@ export interface SendOptions {
           */
         maxWait?: number;
         /**
-          * asyncCompression - boolean, 
-          * use asynchronouse compression instead of synchronous.
-          * default: false
+          * asyncCompression - ignored here: set it in the producer options.
           */
         asyncCompression?: boolean;
     }
