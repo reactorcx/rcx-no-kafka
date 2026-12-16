@@ -37,6 +37,13 @@
 - A legacy message with a corrupt key or value length, or a RecordBatch after legacy messages in one response (a segment written across a format upgrade), failed the whole fetch for every partition on every poll; it now counts as a corrupt message, and a consumer's next fetch starts at the batch (a ShareConsumer gets the batch's records again once their lock expires)
 - Typings: `GroupAdmin` methods return Promises, `SendMessage` keys may be numbers, booleans or objects, and `Result.error` may be null
 
+### Fixed (Kafka 3.x broker with IBP below 2.8, e.g. during a rolling upgrade)
+- Fetch no longer sends v13+ (topic IDs) when a topic's ID is unknown — falls back to v12 (topic names) instead of sending a zero topic ID that the broker refuses
+- Fetch responses with a top-level error are no longer dropped — the error is logged and passed to each partition, so the consumer refreshes metadata and re-subscribes
+- Fetch v13+ responses are mapped back by the topic IDs the request sent; an unresolvable topic ID is logged instead of silently ignored
+- Cached topic IDs are dropped when metadata returns none for the topic, or when a broker answers `UnknownTopicId` / `InconsistentTopicId`, so fetch falls back to topic names instead of repeating a refused ID
+- A topic ID a broker refused is not cached again from metadata, unless metadata returns a different ID for the topic
+
 ## 4.10
 
 ### Added (KIP-899 Re-bootstrap, KIP-390 Compression Level)
