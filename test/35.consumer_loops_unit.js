@@ -224,6 +224,56 @@ describe('Consumer loops (unit)', function () {
         });
     });
 
+    describe('BaseConsumer partition stuck on the same error', function () {
+        function stuckConsumer() {
+            var c = new Kafka.SimpleConsumer({ clientId: 'unit-consumer' });
+            c.client.logger = { logLevel: 0 };
+            c.subscriptions['t:0'] = { topic: 't', partition: 0, offset: 5, leader: 0, maxBytes: 1024, handler: noop };
+            sinon.stub(c, '_updateSubscription').returns(Promise.resolve());
+            sinon.stub(c.client, 'warn');
+            sinon.stub(c.client, 'error');
+            return c;
+        }
+
+        function fail(c, times) {
+            var i;
+            for (i = 0; i < times; i++) {
+                c._partitionError(new Error('Decompressed size is over maxOutputSize'), 't', 0);
+            }
+        }
+
+        it('should warn for the first failures at an offset, then log an error an alert can catch', function () {
+            var c = stuckConsumer();
+
+            fail(c, 4);
+            c.client.warn.callCount.should.equal(4);
+            c.client.error.callCount.should.equal(0);
+
+            fail(c, 1);
+            c.client.error.callCount.should.equal(1);
+            c.client.error.args[0].join(' ').should.match(/t:0/);
+            c.client.error.args[0].join(' ').should.match(/offset 5/);
+            c.client.error.args[0].join(' ').should.match(/5 times/);
+        });
+
+        it('should keep reporting a partition that stays stuck, every 5th failure', function () {
+            var c = stuckConsumer();
+
+            fail(c, 12);
+            c.client.error.callCount.should.equal(2);
+            c.client.warn.callCount.should.equal(10);
+        });
+
+        it('should start counting again once the partition moves to another offset', function () {
+            var c = stuckConsumer();
+
+            fail(c, 4);
+            c.subscriptions['t:0'].offset = 6;
+            fail(c, 4);
+            c.client.error.callCount.should.equal(0);
+        });
+    });
+
     describe('GroupConsumer leader sync', function () {
         it('should assign the other members when one joined without subscriptions', function () {
             var gc = new Kafka.GroupConsumer({ clientId: 'unit-gc', groupId: 'gc-unit-sync' });

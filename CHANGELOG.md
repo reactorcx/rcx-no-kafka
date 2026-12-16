@@ -3,6 +3,7 @@
 ### Changed
 - `batch.size` counts the bytes queued per partition, as Java's does, not across all partitions; as in Java, a batch never grows past it and a request past 1 MiB (`max.request.size`) but for a single larger send
 - Each fetch starts at the next of a broker's partitions, so one backlogged partition no longer takes every response (as Java rotates them)
+- A SimpleConsumer or GroupConsumer handler that throws or rejects no longer moves the offset forward: the same batch is redelivered after `idleTimeout` (at-least-once). Before, the failure was logged and the batch skipped. Make handlers idempotent, and resolve after handling a record you want to skip
 - Consumers fetch again at once after a round whose handlers moved an offset forward, as Java's `poll()` does; `idleTimeout` applies only after an idle, failed or errored round, and for a ShareConsumer after a round in which a handler released records with `ACKNOWLEDGE_TYPE.RELEASE`
 - Partitioners hash a key that is neither a Buffer nor a string as `String(key)`, the bytes sent — a number key moves partition (README shows how to keep the old mapping)
 - During a rolling upgrade old and new producers split a number key across two partitions; on compacted topics the old partition keeps its last value
@@ -19,6 +20,7 @@
 - TLS `cert`, `key` and `ca` are each read as a file path unless they hold a PEM header line, so a file cert can go with an inline key
 
 ### Fixed
+- A partition that keeps failing at the same offset with an error the consumer can't recover from (a batch it can't decompress or decode, say) is logged at error level every 5th failure in a row, naming the partition and offset, so stuck-consumer alerting can catch it; before, only a warning each time
 - `maxFrameSize` defaults to `maxBytes` plus 1MB for a consumer whose `maxBytes` is over 100MB, so a fetch response it asked for no longer force-disconnects in a loop; the error for an oversized frame names the option
 - A group leader no longer fails its sync when another member joined with empty protocol metadata: that member is read as subscribing to nothing
 - Each produce attempt looks up one leader per partition, keeping records together when a leader changes. Retries reuse the partition groups instead of scanning every message for each error.
