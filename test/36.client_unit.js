@@ -1,6 +1,6 @@
 'use strict';
 
-/* global describe, it, sinon, should */
+/* global describe, it, beforeEach, afterEach, sinon, should */
 
 var fs           = require('fs');
 var path         = require('path');
@@ -230,6 +230,45 @@ describe('Client (unit)', function () {
                     decoded[0].message.value.equals(a[0].message.value).should.equal(true);
                 });
             });
+        });
+    });
+
+    describe('ssl: true shorthand', function () {
+        var saved;
+
+        beforeEach(function () {
+            saved = {
+                cert: process.env.KAFKA_CLIENT_CERT_STR,
+                key: process.env.KAFKA_CLIENT_CERT_KEY_STR
+            };
+        });
+
+        afterEach(function () {
+            if (saved.cert === undefined) { delete process.env.KAFKA_CLIENT_CERT_STR; } else { process.env.KAFKA_CLIENT_CERT_STR = saved.cert; }
+            if (saved.key === undefined) { delete process.env.KAFKA_CLIENT_CERT_KEY_STR; } else { process.env.KAFKA_CLIENT_CERT_KEY_STR = saved.key; }
+        });
+
+        it('should not throw from init() when the cert/key string env vars are set', function () {
+            var c;
+
+            process.env.KAFKA_CLIENT_CERT_STR = '-----BEGIN CERTIFICATE-----\nCERT';
+            process.env.KAFKA_CLIENT_CERT_KEY_STR = '-----BEGIN PRIVATE KEY-----\nKEY';
+
+            c = new Kafka.Producer({ clientId: 'client-unit', ssl: true }).client;
+            sinon.stub(c, 'apiVersionsRequest').returns(Promise.resolve());
+            sinon.stub(c, 'updateMetadata').returns(Promise.resolve());
+
+            return c.init().then(function () {
+                c.options.ssl.cert.should.equal(process.env.KAFKA_CLIENT_CERT_STR);
+                c.options.ssl.key.should.equal(process.env.KAFKA_CLIENT_CERT_KEY_STR);
+            });
+        });
+
+        it('should still request TLS on broker connections', function () {
+            var c = new Kafka.Producer({ clientId: 'client-unit', ssl: true }).client;
+            var conn = c._createConnection('h', 1);
+
+            conn.options.ssl.enabled.should.equal(true);
         });
     });
 

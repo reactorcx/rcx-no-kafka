@@ -165,6 +165,38 @@ describe('Connection (unit)', function () {
             c.connected.should.equal(false);
             return p.then(function () { return null; }, function () { return null; });
         });
+
+        it('should destroy the in-flight socket when close() lands mid-connect', function () {
+            var socket = fakeSocket();
+            var c;
+            var p;
+
+            netStub = sinon.stub(net, 'connect').callsFake(function () {
+                return socket;
+            });
+
+            c = new Connection({ connectionTimeout: 10 });
+            p = c.connect();
+            c.close(); // handshake never completes
+
+            socket.destroyed.should.equal(true);
+            return p.then(function () { return null; }, function () { return null; });
+        });
+    });
+
+    describe('close() on an established connection', function () {
+        it('should end the socket gracefully so buffered writes are flushed, not destroy it', function () {
+            var c = connectedConnection();
+            var socket = c.socket;
+            var ended = false;
+
+            socket.end = function () { ended = true; };
+            c.close();
+
+            ended.should.equal(true);
+            socket.destroyed.should.equal(false);
+            c.connected.should.equal(false);
+        });
     });
 
     describe('TLS selection (fail closed)', function () {
