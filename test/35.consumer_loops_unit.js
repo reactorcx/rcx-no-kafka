@@ -661,6 +661,35 @@ describe('Consumer loops (unit)', function () {
             }, Promise.resolve());
         });
 
+        it('should wait idleTimeout after a handler released its records itself, and not after one that accepted them', function () {
+            var delivered = { messageSet: [record(5)], acquiredRecords: [{ firstOffset: 5, lastOffset: 5, deliveryCount: 1 }] };
+            var cases = [
+                [Kafka.ACKNOWLEDGE_TYPE.RELEASE, 1000], // released: fetching at once would redeliver them at once
+                [Kafka.ACKNOWLEDGE_TYPE.ACCEPT, 0]
+            ];
+            return cases.reduce(function (p, c) {
+                return p.then(function () {
+                    var sc = makeShareConsumer(), timer;
+                    sc.client.logger = { logLevel: 0 };
+                    timer = sinon.spy(global, 'setTimeout');
+                    sinon.stub(sc, '_buildFetchRequests').returns({ 0: [{ topicName: 't', partitions: [{ partition: 0 }] }] });
+                    sinon.stub(sc.client, 'shareFetchRequest').returns(Promise.resolve([
+                        Object.assign({ topic: 't', topicId: 'id-1', partition: 0, leader: '0' }, delivered)
+                    ]));
+                    sc._handler = function (messageSet, topic, partition) {
+                        return sc.acknowledge({ topic: topic, partition: partition, offset: messageSet[0].offset }, c[0]);
+                    };
+                    return sc._fetch().finally(function () {
+                        timer.restore();
+                        sc._closed = true;
+                        clearTimeout(sc._fetchTimeout);
+                    }).then(function () {
+                        timer.args.filter(function (a) { return a[1] !== undefined; }).pop()[1].should.equal(c[1]);
+                    });
+                });
+            }, Promise.resolve());
+        });
+
         it('should forget a partition that moved to another broker, and ignore the old broker\'s reply for it', function () {
             var sc = makeShareConsumer(), calls = [], handled = [], round = 0;
             sc.shareSessionEpochs = { 0: 1 };
