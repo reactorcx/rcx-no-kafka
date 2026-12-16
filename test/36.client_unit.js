@@ -402,6 +402,26 @@ describe('Client (unit)', function () {
         });
     });
 
+    describe('maxFrameSize default', function () {
+        var DEFAULT = 100 * 1024 * 1024;
+
+        it('should stay at 100MB when maxBytes fits in it', function () {
+            var c = new Kafka.SimpleConsumer({ clientId: 'client-unit' }).client;
+            c._createConnection('h', 1).options.maxFrameSize.should.equal(DEFAULT);
+        });
+
+        it('should grow to hold a fetch response of maxBytes when that is larger', function () {
+            var maxBytes = 200 * 1024 * 1024;
+            var c = new Kafka.SimpleConsumer({ clientId: 'client-unit', maxBytes: maxBytes }).client;
+            c._createConnection('h', 1).options.maxFrameSize.should.be.above(maxBytes);
+        });
+
+        it('should leave an explicit maxFrameSize alone, even one below maxBytes', function () {
+            var c = new Kafka.SimpleConsumer({ clientId: 'client-unit', maxBytes: 200 * 1024 * 1024, maxFrameSize: 5678 }).client;
+            c._createConnection('h', 1).options.maxFrameSize.should.equal(5678);
+        });
+    });
+
     describe('coordinator cache invalidation', function () {
         it('should remove the cached group coordinator synchronously', function () {
             var c = makeClient();

@@ -63,6 +63,20 @@ describe('Connection (unit)', function () {
             c.connected.should.equal(false);
         });
 
+        it('should name the maxFrameSize option when a frame is over the limit', function () {
+            var c = connectedConnection({ maxFrameSize: 1024 });
+            var rejected = null;
+            var buf = Buffer.alloc(8);
+
+            c.queue[1] = { resolve: function () {}, reject: function (err) { rejected = err; } };
+            buf.writeInt32BE(2048, 0);
+            buf.writeInt32BE(1, 4);
+            c._receive(buf);
+
+            String(rejected.message || rejected).should.match(/2048/);
+            String(rejected.message || rejected).should.match(/maxFrameSize/);
+        });
+
         it('should resolve a pending request for a valid frame', function () {
             var c = connectedConnection();
             var resolved = null;

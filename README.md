@@ -678,7 +678,7 @@ All network errors are handled by the library: producer will retry sending faile
 Additional connection options:
 
 * `requestTimeout` - per-request cap in ms so a silent broker can't hang callers forever, set to 0 to disable. Defaults to 300000 (5 minutes).
-* `maxFrameSize` - maximum accepted response frame size in bytes; a frame larger than this (or with a malformed negative length) force-disconnects the connection. Defaults to 100MB (matches the broker's `socket.request.max.bytes` default).
+* `maxFrameSize` - maximum accepted response frame size in bytes; a frame larger than this (or with a malformed negative length) force-disconnects the connection. Defaults to 100MB (matches the broker's `socket.request.max.bytes` default), or to `maxBytes` plus 1MB for a consumer whose `maxBytes` is larger than that. Raise it if a single record batch on the broker can be larger.
 
 Fetched record batches are verified against their CRC-32C checksum, and legacy (pre-0.11) messages against their CRC-32 and their key and value lengths; a corrupted batch or message fails that partition's fetch (and is retried) rather than delivering corrupt data to the handler. A ShareConsumer also skips a batch holding a record outside the batch's offsets, which would otherwise make the partition's later records look already delivered.
 

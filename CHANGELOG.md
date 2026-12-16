@@ -19,6 +19,8 @@
 - TLS `cert`, `key` and `ca` are each read as a file path unless they hold a PEM header line, so a file cert can go with an inline key
 
 ### Fixed
+- `maxFrameSize` defaults to `maxBytes` plus 1MB for a consumer whose `maxBytes` is over 100MB, so a fetch response it asked for no longer force-disconnects in a loop; the error for an oversized frame names the option
+- A group leader no longer fails its sync when another member joined with empty protocol metadata: that member is read as subscribing to nothing
 - Each produce attempt looks up one leader per partition, keeping records together when a leader changes. Retries reuse the partition groups instead of scanning every message for each error.
 - Reusing the same message object gives each record its own sequence number. The producer no longer writes the chosen partition or leader onto the caller's object.
 - Producer batching counts UTF-8 bytes for strings. Raw and compressed batches preserve timestamp zero and report the actual maximum timestamp.

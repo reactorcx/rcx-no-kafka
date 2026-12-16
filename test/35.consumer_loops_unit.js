@@ -224,6 +224,33 @@ describe('Consumer loops (unit)', function () {
         });
     });
 
+    describe('GroupConsumer leader sync', function () {
+        it('should assign the other members when one joined without subscriptions', function () {
+            var gc = new Kafka.GroupConsumer({ clientId: 'unit-gc', groupId: 'gc-unit-sync' });
+            var seen;
+            gc.client.logger = { logLevel: 0 };
+            gc.memberId = gc.leaderId = 'me';
+            gc.generationId = 1;
+            gc.strategyName = 's';
+            gc.strategies = { s: { strategy: { assignment: function (r) {
+                seen = r;
+                return [{ memberId: 'me', topic: 't', partition: 0 }];
+            } } } };
+            gc.members = [{ id: 'me', subscriptions: ['t'] }, { id: 'bare' }]; // 'bare': empty protocol metadata
+            gc.client.topicMetadata = { t: { 0: { partitionId: 0 } } };
+            sinon.stub(gc.client, 'updateMetadata').returns(Promise.resolve());
+            sinon.stub(gc.client, 'syncConsumerGroupRequest').returns(new Promise(function () {}));
+
+            gc._syncGroup();
+            return promiseUtils.delay(5).then(function () {
+                seen.should.have.length(1);
+                seen[0].topic.should.equal('t');
+                seen[0].members.map(function (m) { return m.id; }).should.eql(['me']);
+                gc.client.syncConsumerGroupRequest.calledOnce.should.equal(true);
+            });
+        });
+    });
+
     describe('ShareConsumer rejoin/session handling', function () {
         function makeShareConsumer() {
             var sc = new Kafka.ShareConsumer({ clientId: 'unit-sc', groupId: 'sc-unit' });

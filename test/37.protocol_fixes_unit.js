@@ -71,6 +71,51 @@ describe('Protocol fixes (unit)', function () {
         });
     });
 
+    describe('JoinGroup member with empty metadata', function () {
+        it('should read no subscriptions (not undefined) and still parse the next member', function () {
+            var buf = Buffer.concat([
+                memberEntry('member-1', Buffer.alloc(0)),
+                memberEntry('member-2', subscriptionMetadataV2(['topic-b'], 7))
+            ]);
+            var result = protocol.read(buf)
+                .JoinConsumerGroupResponse_Member('m1')
+                .JoinConsumerGroupResponse_Member('m2')
+                .result;
+
+            result.m1.id.should.equal('member-1');
+            result.m1.subscriptions.should.eql([]);
+            result.m1.version.should.equal(0);
+            result.m2.subscriptions.should.eql(['topic-b']);
+        });
+
+        it('should read no subscriptions in the V5 member reader too', function () {
+            var buf = Buffer.concat([
+                str('member-1'), str('instance-1'), i32(0),
+                str('member-2'), str('instance-2'),
+                i32(subscriptionMetadataV2(['topic-b'], 7).length), subscriptionMetadataV2(['topic-b'], 7)
+            ]);
+            var result = protocol.read(buf)
+                .JoinConsumerGroupResponse_MemberV5('m1')
+                .JoinConsumerGroupResponse_MemberV5('m2')
+                .result;
+
+            result.m1.subscriptions.should.eql([]);
+            result.m1.version.should.equal(0);
+            result.m2.subscriptions.should.eql(['topic-b']);
+        });
+
+        it('should read no subscriptions in the V6 (flexible) member reader too', function () {
+            // compactString id, compactNullableString groupInstanceId (0 = null),
+            // compactBytes metadata (1 = empty), tagged fields (0 = none)
+            var member = Buffer.concat([Buffer.from([9]), Buffer.from('member-1'), Buffer.from([0, 1, 0])]);
+            var result = protocol.read(member).JoinConsumerGroupResponse_MemberV6('m1').result;
+
+            result.m1.id.should.equal('member-1');
+            result.m1.subscriptions.should.eql([]);
+            result.m1.version.should.equal(0);
+        });
+    });
+
     it('should write compact batch lengths across varint boundaries and buffer growth', function () {
         [0, 65, 66, 16321, 16322, 300000].forEach(function (size) {
             var batch = { compressedRecords: Buffer.alloc(size, 7), firstTimestamp: 123, codec: 1, recordCount: 1 };
