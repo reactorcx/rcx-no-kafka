@@ -93,7 +93,7 @@ return producer.send(messages, {
 
 ### Batching (grouping) produce requests
 
-Accumulate messages into single batch until their total size is >= 1024 bytes or 100ms timeout expires (overwrite Producer constructor options):
+These calls share a batch until one partition reaches 1024 bytes of values or 100 ms elapse. Strings count as UTF-8 bytes.
 
 ```javascript
 producer.send(messages, {
@@ -213,7 +213,7 @@ return producer.init().then(function () {
 
 Notes on idempotent mode:
 * Idempotent (and transactional) sends are serialized — at most one produce request is in flight at a time — so stamped sequence numbers reach the broker in order. This trades some throughput for correctness, matching the Java client's safe behavior.
-* Retries resend the original sequence numbers so the broker can deduplicate. Do not re-send the same message *object* until its `send()` promise has settled (re-sending the same content as a new object is always fine).
+* Each occurrence of a message gets its own sequence number, even if you reuse the same object. Retries keep the original sequence number so the broker can deduplicate. The producer references the message payload until `send()` settles, so leave its contents unchanged until then.
 * If an attempt fails with an unknown outcome, the producer automatically re-initializes its producer id before the next send to obtain a fresh sequence space.
 
 ### Transactional Producer
@@ -277,8 +277,8 @@ Other producer methods:
 * `compressionLevel` - compression level, defaults to -1 (codec default). Gzip: 0-9, Zstd: 1-22, LZ4: >= 0 enables high compression, Snappy: ignored
 * `rebootstrap` - boolean, re-resolve bootstrap servers when all known brokers are unavailable (KIP-899), defaults to `false`
 * `batch` - control batching (grouping) of requests
-  * `size` - group messages together into single batch until their total size exceeds this value, defaults to 16384 bytes. Set to 0 to disable batching.
-  * `maxWait` - send grouped messages after this amount of milliseconds expire even if their total size doesn't exceed `batch.size` yet, defaults to 10ms. Set to 0 to disable batching.
+  * `size` - group messages together until the values queued for one partition reach this many bytes (as Java's `batch.size`, per partition; a topic's messages without a partition count against each of its partitions, since any may take them), then send everything queued, defaults to 16384 bytes. As in Java, a send that would take a partition's batch past this goes in the next request, as does one that would take a request past 1 MiB of values (Java's `max.request.size` default); a single larger send goes on its own. Set to 0 to disable batching.
+  * `maxWait` - send grouped messages after this amount of milliseconds expire even if no partition's queued messages have reached `batch.size` yet, defaults to 10ms. Set to 0 to disable batching.
 * `asyncCompression` - boolean, use asynchronouse compression instead of synchronous, defaults to `true`
 * `connectionTimeout` - timeout for establishing connection to Kafka in milliseconds, defaults to 3000ms
 * `socketTimeout` - timeout for Kafka connection socket in milliseconds, defaults to 0 (disabled)
@@ -384,7 +384,7 @@ consumer.fetchOffset([
 * `isolationLevel` - controls visibility of transactional messages. `0` (default) for `read_uncommitted`, `1` for `read_committed`. Requires Kafka 0.11+
 * `groupId` - group ID for comitting and fetching offsets. Defaults to 'no-kafka-group-v0'
 * `maxWaitTime` - maximum amount of time in milliseconds to block waiting if insufficient data is available at the time the fetch request is issued, defaults to 100ms
-* `idleTimeout` - timeout between fetch calls, defaults to 1000ms
+* `idleTimeout` - delay before the next fetch after a round that delivered nothing, failed in a handler or hit an error, defaults to 1000ms. After a round whose handlers moved an offset forward, the next fetch starts at once (the broker waits up to `maxWaitTime` when there is nothing new)
 * `minBytes` - minimum number of bytes to wait from Kafka before returning the fetch call, defaults to 1 byte
 * `maxBytes` - maximum size of messages in a fetch response, defaults to 1MB
 * `clientId` - ID of this client, defaults to 'no-kafka-client'
@@ -491,7 +491,7 @@ consumer.init({
 });
 ```
 
-Cooperative rebalancing uses a two-phase approach: in phase 1 the leader identifies which partitions need to move and tells their current owners to give them up. In phase 2, freed partitions are assigned to their new owners. Partitions that are not moving continue being consumed throughout.
+During a cooperative rebalance the leader first tells current owners which partitions to release, then assigns those partitions to their new owners. Consumers keep fetching their other partitions. If a consumer loses membership and rejoins from scratch, it revokes all previous subscriptions before requesting a new assignment.
 
 This is a client-side-only feature and works with any Kafka broker version supported by no-kafka.
 
@@ -500,7 +500,7 @@ This is a client-side-only feature and works with any Kafka broker version suppo
 * `isolationLevel` - controls visibility of transactional messages. `0` (default) for `read_uncommitted`, `1` for `read_committed`. Requires Kafka 0.11+
 * `groupId` - group ID for comitting and fetching offsets. Defaults to 'no-kafka-group-v0.9'
 * `maxWaitTime` - maximum amount of time in milliseconds to block waiting if insufficient data is available at the time the fetch request is issued, defaults to 100ms
-* `idleTimeout` - timeout between fetch calls, defaults to 1000ms
+* `idleTimeout` - delay before the next fetch after a round that delivered nothing, failed in a handler or hit an error, defaults to 1000ms. After a round whose handlers moved an offset forward, the next fetch starts at once (the broker waits up to `maxWaitTime` when there is nothing new)
 * `minBytes` - minimum number of bytes to wait from Kafka before returning the fetch call, defaults to 1 byte
 * `maxBytes` - maximum size of messages in a fetch response
 * `clientId` - ID of this client, defaults to 'no-kafka-client'
@@ -606,11 +606,11 @@ Note that group consumer has to commit offsets first, in order for consumerLag t
 
 __no-kafka__ supports Snappy, Gzip, LZ4, and Zstd compression. To use Snappy you must install the `snappy` NPM module (`npm install snappy`). To use LZ4 you must install the `lz4` NPM module (`npm install lz4`). To use Zstd you must install the `zstd-napi` NPM module (`npm install zstd-napi`).
 
-Decompressed batch output is capped at 128MB by default to protect consumers against decompression bombs. The limit can be tuned via `require('no-kafka/lib/protocol/misc/compression').maxOutputSize`. Every codec stops once its output passes the cap (lz4 within one block of it, 4MB at most), so a small batch that inflates to gigabytes is rejected without allocating them. LZ4 batches must be standard LZ4 frames, as Kafka writes them; skippable frames are rejected. The cap applies to each batch: a fetch holding several large batches can decompress up to the cap for each, so memory per fetch can reach a multiple of it.
+Decompressed batch output is capped at 128MB by default to protect consumers against decompression bombs. The limit can be tuned via `require('no-kafka/lib/protocol/misc/compression').maxOutputSize`. Every codec stops once its output passes the cap (lz4 within one block of it, 4MB at most), so a small batch that inflates to gigabytes is rejected without allocating them. LZ4 batches must be standard LZ4 frames, as Kafka writes them; skippable frames are rejected. The cap applies to each batch. A Simple or Group consumer also decodes a partition's batches one at a time and stops once they have inflated to the cap together; the remaining batches are fetched again next round. A partition's fetch therefore decompresses at most about twice the cap, and memory per fetch is a multiple of it only across partitions. A ShareConsumer decodes each batch on its own, up to the cap for each.
 
 A Simple or Group consumer never skips a batch it cannot decompress or decode (over the cap, a codec module that isn't installed, corrupt data): it delivers the records before it and then stops at that offset, retrying every `idleTimeout` and logging a warning, so no record is lost. To get past it, raise `maxOutputSize` or install the missing codec. A ShareConsumer skips such a batch instead and leaves its offsets out of `acquiredRecords`; the broker redelivers those records and archives them once they reach the delivery limit.
 
-`ShareConsumer.acknowledge()` takes a delivery's records only while its handler runs: acknowledge them before the promise the handler returns settles, the equivalent of the Java client's rule that records are acknowledged before the next `poll()`. A later acknowledgement is logged and not sent, and those records are redelivered; this keeps it from being applied to records delivered again since, or to a topic recreated under the same name. An acknowledgement carries only topic, partition and offset, so one made after its handler settled (from a timer, say) cannot be told apart if it happens to arrive while a later delivery of the same partition and offset is being handled: it is then taken for those records. Don't acknowledge after the handler's promise settles. Acquired offsets that hold no record (compacted away, or control records) are acknowledged as gaps automatically; a partition delivered with nothing but gaps doesn't call the handler. Acknowledgements for a partition a rebalance revoked are still sent, on the next fetch to the broker that delivered its records, while that broker's share session is open. `end()` sends the acknowledgements made so far, closes every open share session (releasing records still being handled) and leaves within 30 seconds; it doesn't wait for handlers still running, and nothing is fetched or delivered after it.
+`ShareConsumer.acknowledge()` takes a delivery's records only while its handler runs: acknowledge them before the promise the handler returns settles, the equivalent of the Java client's rule that records are acknowledged before the next `poll()`. A later acknowledgement is logged and not sent, and those records are redelivered; this keeps it from being applied to records delivered again since, or to a topic recreated under the same name. An acknowledgement carries only topic, partition and offset, so one made after its handler settled (from a timer, say) cannot be told apart if it happens to arrive while a later delivery of the same partition and offset is being handled: it is then taken for those records. Don't acknowledge after the handler's promise settles. Acquired offsets that hold no record (compacted away, or control records) are acknowledged as gaps automatically; a partition delivered with nothing but gaps doesn't call the handler. Acknowledgements for a partition a rebalance revoked are still sent, on the next fetch to the broker that delivered its records, while that broker's share session is open. `end()` sends the acknowledgements made so far, closes every open share session (releasing records still being handled) and leaves within 30 seconds; it doesn't wait for handlers still running, and nothing is fetched or delivered after it. After a round whose handlers all resolved, the next fetch starts at once, as the Java client's next `poll()` does. A round in which records were released waits `idleTimeout` before the next fetch, so they don't come straight back and use up the broker's delivery limit in milliseconds: that is a round whose handler released records itself with `ACKNOWLEDGE_TYPE.RELEASE`, or one whose handler rejected (its unacknowledged records are released for it).
 
 Enable compression in Producer:
 

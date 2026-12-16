@@ -1,6 +1,9 @@
 ## Unreleased
 
 ### Changed
+- `batch.size` counts the bytes queued per partition, as Java's does, not across all partitions; as in Java, a batch never grows past it and a request past 1 MiB (`max.request.size`) but for a single larger send
+- Each fetch starts at the next of a broker's partitions, so one backlogged partition no longer takes every response (as Java rotates them)
+- Consumers fetch again at once after a round whose handlers moved an offset forward, as Java's `poll()` does; `idleTimeout` applies only after an idle, failed or errored round, and for a ShareConsumer after a round in which a handler released records with `ACKNOWLEDGE_TYPE.RELEASE`
 - Partitioners hash a key that is neither a Buffer nor a string as `String(key)`, the bytes sent — a number key moves partition (README shows how to keep the old mapping)
 - During a rolling upgrade old and new producers split a number key across two partitions; on compacted topics the old partition keeps its last value
 - A topic whose metadata comes back with an error is no longer cached as having no partitions — `subscribe(topic)` without partitions now rejects with `UnknownTopicOrPartition` instead of resolving with nothing (the real error is logged)
@@ -16,6 +19,12 @@
 - TLS `cert`, `key` and `ca` are each read as a file path unless they hold a PEM header line, so a file cert can go with an inline key
 
 ### Fixed
+- Each produce attempt looks up one leader per partition, keeping records together when a leader changes. Retries reuse the partition groups instead of scanning every message for each error.
+- Reusing the same message object gives each record its own sequence number. The producer no longer writes the chosen partition or leader onto the caller's object.
+- Producer batching counts UTF-8 bytes for strings. Raw and compressed batches preserve timestamp zero and report the actual maximum timestamp.
+- Consumers respect timestamp zero in offset lookups and skip earlier records in compressed legacy messages.
+- A full group rejoin releases the old subscriptions. A leader refresh preserves the subscription's `maxBytes` and cannot restore a revoked partition. Unsubscribing from a topic works even when its metadata is missing.
+- One partition's fetch decompresses about twice `maxOutputSize` at most, not the cap for every batch; a truncated zstd frame no longer allocates the size it declares
 - Compressed legacy (magic 1) messages are delivered at their absolute offsets; their inner offsets were relative
 - `DefaultPartitioner` hashed a number key as that many zero bytes, and threw on negative, boolean and object keys
 - `HashCRC32Partitioner` sent every number key to partition 0 and threw on Buffer keys
