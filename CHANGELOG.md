@@ -42,9 +42,12 @@
 - Fetch responses with a top-level error are no longer dropped — the error is logged and passed to each partition, so the consumer refreshes metadata and re-subscribes
 - Fetch v13+ responses are mapped back by the topic IDs the request sent; an unresolvable topic ID is logged instead of silently ignored
 - Cached topic IDs are dropped when metadata returns none for the topic, or when a broker answers `UnknownTopicId` / `InconsistentTopicId`, so fetch falls back to topic names instead of repeating a refused ID
-- A topic ID a broker refused is not cached again from metadata, unless metadata returns a different ID for the topic
+- A topic ID a broker refused is not cached again from metadata for 5 minutes, unless metadata returns a different ID for the topic
+- OffsetCommit / OffsetFetch use v10 (topic IDs) only when every topic's ID is known, else v9 (topic names); v10 replies are mapped back by the IDs the request sent
+- Requests sent to every broker at once (Metadata, FindCoordinator, InitProducerId) use the highest version all of those brokers support, so an older broker in a rolling upgrade no longer closes the connection on a version it doesn't know
 - A fetch refused as a whole with `UnknownTopicId` / `InconsistentTopicId` also drops the IDs it sent; a refusal only drops the ID the request sent, not a newer one metadata cached meanwhile
 - `UnknownTopicId` / `InconsistentTopicId` on a partition refresh metadata quietly, like `UnknownTopicOrPartition`, instead of counting toward the stuck-partition error
+- A handler that keeps rejecting at the same offset also counts toward the stuck-partition error (every 5th failure in a row), so a batch redelivered forever can be alerted on; the batch is still redelivered
 
 ## 4.10
 

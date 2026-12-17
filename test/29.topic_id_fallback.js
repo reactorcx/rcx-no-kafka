@@ -207,7 +207,7 @@ describe('Fetch topic ID fallback (IBP < 2.8)', function () {
             return client.fetchRequest(request('my-topic')).then(function (results) {
                 results[0].error.code.should.equal('UnknownTopicId');
                 (client.topicIds['my-topic'] === undefined).should.equal(true);
-                client.refusedTopicIds['my-topic'].should.equal(topicId);
+                client.refusedTopicIds['my-topic'].topicId.should.equal(topicId);
                 return client.fetchRequest(request('my-topic'));
             }).then(function () {
                 conn.sentVersions.should.eql([16, 12]);
@@ -311,6 +311,88 @@ describe('Fetch topic ID fallback (IBP < 2.8)', function () {
             return client.updateMetadata(['my-topic']).then(function () {
                 client.topicIds['my-topic'].should.equal(newId);
                 (client.refusedTopicIds['my-topic'] === undefined).should.equal(true);
+            });
+        });
+
+        it('should cache a refused topic ID again once the refusal has expired', function () {
+            var topicId = '550e8400-e29b-41d4-a716-446655440000';
+            client.topicIds['my-topic'] = topicId;
+            client._forgetTopicId('my-topic', true);
+            client.refusedTopicIds['my-topic'].until.should.be.above(Date.now() + 4 * 60 * 1000);
+            client.refusedTopicIds['my-topic'].until = Date.now() - 1; // 5 minutes later
+            client.metadataRequest = function () { return Promise.resolve(metadataWith(topicId)); };
+
+            return client.updateMetadata(['my-topic']).then(function () {
+                client.topicIds['my-topic'].should.equal(topicId);
+                (client.refusedTopicIds['my-topic'] === undefined).should.equal(true);
+            });
+        });
+
+        it('should send metadata at the highest version every broker supports (mid rolling upgrade)', function () {
+            var sent;
+            var upgraded = { apiVersions: {} }, old = { apiVersions: {} };
+            upgraded.apiVersions[globals.API_KEYS.MetadataRequest] = { min: 0, max: 12 }; // Kafka 3.9.2
+            old.apiVersions[globals.API_KEYS.MetadataRequest] = { min: 0, max: 9 };       // Kafka 2.6.3
+            client.initialBrokers = [upgraded];
+            client.brokerConnections[2] = old; // a data connection _sendToAnyBroker also uses
+            client._sendToAnyBroker = function (correlationId, buffer) {
+                sent = buffer;
+                return Promise.resolve();
+            };
+
+            return client.metadataRequest(['my-topic']).then(function () {
+                sent.readInt16BE(2).should.equal(9);
+            });
+        });
+    });
+
+    describe('offset requests (v10 names topics by ID)', function () {
+        function coordinator(apiKey) {
+            var conn = { apiVersions: {}, sentVersions: [] };
+            conn.apiVersions[apiKey] = { min: 0, max: 10 };
+            conn.send = function (correlationId, buffer) {
+                conn.sentVersions.push(buffer.readInt16BE(2));
+                return Promise.reject(new Error('stop after the request is built'));
+            };
+            client._findGroupCoordinator = function () { return Promise.resolve(conn); };
+            return conn;
+        }
+
+        function commit() {
+            return client.offsetCommitRequestV2('my-group', 'member-1', 1, [
+                { topicName: 'my-topic', partitions: [{ partition: 0, offset: 5, metadata: null }] }
+            ]).catch(function () {});
+        }
+
+        function fetchOffsets() {
+            return client.offsetFetchRequestV1('my-group', [{ topicName: 'my-topic', partitions: [0] }]).catch(function () {});
+        }
+
+        it('should commit by name (v9) when the topic ID is unknown or was refused', function () {
+            var conn = coordinator(globals.API_KEYS.OffsetCommitRequest);
+
+            return commit().then(function () {
+                conn.sentVersions.should.eql([9]);
+            });
+        });
+
+        it('should commit by ID (v10) when the topic ID is known', function () {
+            var conn = coordinator(globals.API_KEYS.OffsetCommitRequest);
+            client.topicIds['my-topic'] = '550e8400-e29b-41d4-a716-446655440000';
+
+            return commit().then(function () {
+                conn.sentVersions.should.eql([10]);
+            });
+        });
+
+        it('should fetch offsets by name (v9) when the topic ID is unknown, by ID (v10) when known', function () {
+            var conn = coordinator(globals.API_KEYS.OffsetFetchRequest);
+
+            return fetchOffsets().then(function () {
+                client.topicIds['my-topic'] = '550e8400-e29b-41d4-a716-446655440000';
+                return fetchOffsets();
+            }).then(function () {
+                conn.sentVersions.should.eql([9, 10]);
             });
         });
     });

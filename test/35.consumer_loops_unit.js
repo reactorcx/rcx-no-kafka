@@ -39,6 +39,44 @@ describe('Consumer loops (unit)', function () {
             });
         });
 
+        function rounds(c, n) {
+            var i, p = Promise.resolve();
+            c._closed = true; // run _fetch by hand, no timer loop
+            for (i = 0; i < n; i++) {
+                p = p.then(function () { return c._fetch(); });
+            }
+            return p;
+        }
+
+        it('should report a partition stuck on a handler that keeps rejecting, every 5th time', function () {
+            var c = makeConsumer(function () { return Promise.reject(new Error('db down')); });
+            sinon.stub(c.client, 'warn');
+            sinon.stub(c.client, 'error');
+
+            return rounds(c, 5).then(function () {
+                c.client.warn.callCount.should.equal(4);
+                c.client.error.callCount.should.equal(1);
+                c.client.error.args[0].join(' ').should.match(/t:0 is stuck at offset 5/);
+                c.subscriptions['t:0'].offset.should.equal(5);
+            });
+        });
+
+        it('should not report a handler that fails once and then succeeds', function () {
+            var calls = 0;
+            var c = makeConsumer(function () {
+                calls++;
+                return calls === 1 ? Promise.reject(new Error('db down')) : Promise.resolve();
+            });
+            sinon.stub(c.client, 'warn');
+            sinon.stub(c.client, 'error');
+
+            return rounds(c, 6).then(function () {
+                c.client.warn.callCount.should.equal(1);
+                c.client.error.callCount.should.equal(0);
+                c.subscriptions['t:0'].offset.should.equal(6);
+            });
+        });
+
         it('should advance the offset when the handler succeeds', function () {
             var c = makeConsumer(noop);
             var p = c._fetch();
