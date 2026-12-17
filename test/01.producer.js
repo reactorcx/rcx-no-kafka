@@ -118,7 +118,8 @@ describe('Producer', function () {
     it('should return an error for unknown partition/topic and make 5 attempts', function () {
         var msgs;
 
-        var spy = sinon.spy(producer.client, 'produceRequest');
+        var lookup = sinon.spy(producer.client, 'findLeader');
+        var produce = sinon.spy(producer.client, 'produceRequest');
 
         msgs = [{
             topic: 'kafka-test-unknown-topic',
@@ -138,7 +139,9 @@ describe('Producer', function () {
                 }
             }
         }).then(function (result) {
-            spy.should.have.callCount(5);
+            lookup.withArgs('kafka-test-unknown-topic', 0).callCount.should.equal(5);
+            lookup.withArgs('kafka-test-topic', 20).callCount.should.equal(5);
+            produce.callCount.should.equal(0); // no leader to send either partition to
             result.should.be.an('array').and.have.length(2);
             result[0].should.be.an('object');
             result[1].should.be.an('object');
@@ -146,7 +149,9 @@ describe('Producer', function () {
             result[1].should.have.property('error');
             result[0].error.should.have.property('code', 'UnknownTopicOrPartition');
             result[1].error.should.have.property('code', 'UnknownTopicOrPartition');
-            // (Date.now() - start).should.be.closeTo(900, 100);
+        }).finally(function () {
+            lookup.restore();
+            produce.restore();
         });
     });
 

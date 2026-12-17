@@ -1,3 +1,54 @@
+## 4.11
+
+### Changed
+- `batch.size` counts the bytes queued per partition, as Java's does, not across all partitions; as in Java, a batch never grows past it and a request past 1 MiB (`max.request.size`) but for a single larger send
+- Each fetch starts at the next of a broker's partitions, so one backlogged partition no longer takes every response (as Java rotates them)
+- A SimpleConsumer or GroupConsumer handler that throws or rejects no longer moves the offset forward: the same batch is redelivered after `idleTimeout` (at-least-once). Before, the failure was logged and the batch skipped. Make handlers idempotent, and resolve after handling a record you want to skip
+- Consumers fetch again at once after a round whose handlers moved an offset forward, as Java's `poll()` does; `idleTimeout` applies only after an idle, failed or errored round, and for a ShareConsumer after a round in which a handler released records with `ACKNOWLEDGE_TYPE.RELEASE`
+- Partitioners hash a key that is neither a Buffer nor a string as `String(key)`, the bytes sent — a number key moves partition (README shows how to keep the old mapping)
+- During a rolling upgrade old and new producers split a number key across two partitions; on compacted topics the old partition keeps its last value
+- A topic whose metadata comes back with an error is no longer cached as having no partitions — `subscribe(topic)` without partitions now rejects with `UnknownTopicOrPartition` instead of resolving with nothing (the real error is logged)
+- Metadata is requested by topic name only (as Java does), never by a cached topic ID — on a broker with `auto.create.topics.enable=true` a consumer still subscribed to a deleted topic can re-create it
+- `ShareConsumer.acknowledge()` takes a delivery's records only while its handler runs (as Java takes them only until the next `poll()`); later acks are logged and the records redelivered
+- `ShareConsumer.end()` sends the acknowledgements made so far, closes every open share session and leaves within 30 s, without waiting for running handlers; nothing is fetched or delivered after it
+- `ShareConsumer` acknowledges acquired offsets that hold no record as gaps (as Java does), and sends acks to the broker that delivered the records
+- An idempotent send that finds its topic recreated (a new topic ID) fails with `UnknownTopicId` instead of reusing the old log's sequence numbers; the next send starts a fresh producer epoch
+- A running SimpleConsumer or GroupConsumer finds a recreated topic and keeps its position, as Java's does; a shorter new topic restarts it at `recoveryOffset` (README, Known limitations)
+- `ShareConsumer` sends a revoked partition's queued acks on the next fetch to the broker that delivered them; acks for a broker that left the cluster are dropped with a warning
+- Legacy (pre-0.11) messages are verified against their CRC-32; a corrupt one fails the fetch
+- `ShareConsumer` skips a batch holding a record outside the batch's offsets, as undecodable (the broker redelivers it, then archives it at the delivery limit)
+- TLS `cert`, `key` and `ca` are each read as a file path unless they hold a PEM header line, so a file cert can go with an inline key
+
+### Fixed
+- A partition that keeps failing at the same offset with an error the consumer can't recover from (a batch it can't decompress or decode, say) is logged at error level every 5th failure in a row, naming the partition and offset, so stuck-consumer alerting can catch it; before, only a warning each time
+- `maxFrameSize` defaults to `maxBytes` plus 1MB for a consumer whose `maxBytes` is over 100MB, so a fetch response it asked for no longer force-disconnects in a loop; the error for an oversized frame names the option
+- A group leader no longer fails its sync when another member joined with empty protocol metadata: that member is read as subscribing to nothing
+- Each produce attempt looks up one leader per partition, keeping records together when a leader changes. Retries reuse the partition groups instead of scanning every message for each error.
+- Reusing the same message object gives each record its own sequence number. The producer no longer writes the chosen partition or leader onto the caller's object.
+- Producer batching counts UTF-8 bytes for strings. Raw and compressed batches preserve timestamp zero and report the actual maximum timestamp.
+- Consumers respect timestamp zero in offset lookups and skip earlier records in compressed legacy messages.
+- A full group rejoin releases the old subscriptions. A leader refresh preserves the subscription's `maxBytes` and cannot restore a revoked partition. Unsubscribing from a topic works even when its metadata is missing.
+- One partition's fetch decompresses about twice `maxOutputSize` at most, not the cap for every batch; a truncated zstd frame no longer allocates the size it declares
+- Compressed legacy (magic 1) messages are delivered at their absolute offsets; their inner offsets were relative
+- `DefaultPartitioner` hashed a number key as that many zero bytes, and threw on negative, boolean and object keys
+- `HashCRC32Partitioner` sent every number key to partition 0 and threw on Buffer keys
+- Decompression stays within `compression.maxOutputSize` for every codec: LZ4 skippable frames and tiny blocks, and multi-frame zstd data, could hang the decoder or allocate far past the cap
+- A top-level Metadata v13 error (e.g. `RebootstrapRequired`) was ignored; the refresh now fails and keeps the known brokers
+- A legacy message with a corrupt key or value length, or a RecordBatch after legacy messages in one response (a segment written across a format upgrade), failed the whole fetch for every partition on every poll; it now counts as a corrupt message, and a consumer's next fetch starts at the batch (a ShareConsumer gets the batch's records again once their lock expires)
+- Typings: `GroupAdmin` methods return Promises, `SendMessage` keys may be numbers, booleans or objects, and `Result.error` may be null
+
+### Fixed (Kafka 3.x broker with IBP below 2.8, e.g. during a rolling upgrade)
+- Fetch no longer sends v13+ (topic IDs) when a topic's ID is unknown — falls back to v12 (topic names) instead of sending a zero topic ID that the broker refuses
+- Fetch responses with a top-level error are no longer dropped — the error is logged and passed to each partition, so the consumer refreshes metadata and re-subscribes
+- Fetch v13+ responses are mapped back by the topic IDs the request sent; an unresolvable topic ID is logged instead of silently ignored
+- Cached topic IDs are dropped when metadata returns none for the topic, or when a broker answers `UnknownTopicId` / `InconsistentTopicId`, so fetch falls back to topic names instead of repeating a refused ID
+- A topic ID a broker refused is not cached again from metadata for 5 minutes, unless metadata returns a different ID for the topic
+- OffsetCommit / OffsetFetch use v10 (topic IDs) only when every topic's ID is known, else v9 (topic names); v10 replies are mapped back by the IDs the request sent
+- Requests sent to every broker at once (Metadata, FindCoordinator, InitProducerId) use the highest version all of those brokers support, so an older broker in a rolling upgrade no longer closes the connection on a version it doesn't know
+- A fetch refused as a whole with `UnknownTopicId` / `InconsistentTopicId` also drops the IDs it sent; a refusal only drops the ID the request sent, not a newer one metadata cached meanwhile
+- `UnknownTopicId` / `InconsistentTopicId` on a partition refresh metadata quietly, like `UnknownTopicOrPartition`, instead of counting toward the stuck-partition error
+- A handler that keeps rejecting at the same offset also counts toward the stuck-partition error (every 5th failure in a row), so a batch redelivered forever can be alerted on; the batch is still redelivered
+
 ## 4.10
 
 ### Added (KIP-899 Re-bootstrap, KIP-390 Compression Level)

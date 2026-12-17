@@ -26,7 +26,9 @@ export interface GroupConsumerOptions {
       */
     maxWaitTime?: number;
     /**
-      * idleTimeout - timeout between fetch calls.
+      * idleTimeout - delay before the next fetch after a
+      * round that delivered nothing, failed or errored;
+      * none after one that moved an offset forward.
       * 
       * defaults to 1000ms
       */
@@ -107,7 +109,7 @@ export interface GroupConsumerOptions {
       * asyncCompression - boolean, use asynchronouse decompression 
       * instead of synchronous.
       * 
-      * defaults to false
+      * defaults to true
       */
     asyncCompression?: boolean;
     /**
