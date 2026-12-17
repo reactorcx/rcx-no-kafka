@@ -1,4 +1,4 @@
-## Unreleased
+## 4.11
 
 ### Changed
 - `batch.size` counts the bytes queued per partition, as Java's does, not across all partitions; as in Java, a batch never grows past it and a request past 1 MiB (`max.request.size`) but for a single larger send
@@ -43,6 +43,8 @@
 - Fetch v13+ responses are mapped back by the topic IDs the request sent; an unresolvable topic ID is logged instead of silently ignored
 - Cached topic IDs are dropped when metadata returns none for the topic, or when a broker answers `UnknownTopicId` / `InconsistentTopicId`, so fetch falls back to topic names instead of repeating a refused ID
 - A topic ID a broker refused is not cached again from metadata, unless metadata returns a different ID for the topic
+- A fetch refused as a whole with `UnknownTopicId` / `InconsistentTopicId` also drops the IDs it sent; a refusal only drops the ID the request sent, not a newer one metadata cached meanwhile
+- `UnknownTopicId` / `InconsistentTopicId` on a partition refresh metadata quietly, like `UnknownTopicOrPartition`, instead of counting toward the stuck-partition error
 
 ## 4.10
 

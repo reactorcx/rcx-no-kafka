@@ -194,6 +194,44 @@ describe('Fetch topic ID fallback (IBP < 2.8)', function () {
                 conn.sentVersions.should.eql([16, 12]);
             });
         });
+
+        it('should forget the topic IDs a fetch sent when the broker refuses it whole with UnknownTopicId', function () {
+            var topicId = '550e8400-e29b-41d4-a716-446655440000';
+            var conn = fakeConnection(16, function (cid, apiVersion) {
+                return fetchResponseV12(cid, apiVersion === 16 ? 100 : 0);
+            });
+            client.brokerConnections[1] = conn;
+            client.topicIds['my-topic'] = topicId;
+            client.topicNames[topicId] = 'my-topic';
+
+            return client.fetchRequest(request('my-topic')).then(function (results) {
+                results[0].error.code.should.equal('UnknownTopicId');
+                (client.topicIds['my-topic'] === undefined).should.equal(true);
+                client.refusedTopicIds['my-topic'].should.equal(topicId);
+                return client.fetchRequest(request('my-topic'));
+            }).then(function () {
+                conn.sentVersions.should.eql([16, 12]);
+            });
+        });
+
+        it('should keep a newer topic ID cached while a fetch with the old ID was in flight', function () {
+            var oldId = '550e8400-e29b-41d4-a716-446655440000';
+            var newId = '660e8400-e29b-41d4-a716-446655440001';
+            client.brokerConnections[1] = fakeConnection(16, function (cid) {
+                // metadata refresh learned the recreated topic's ID while the fetch was in flight
+                client.topicIds['my-topic'] = newId;
+                client.topicNames[newId] = 'my-topic';
+                return fetchResponseV16(cid, oldId, 103);
+            });
+            client.topicIds['my-topic'] = oldId;
+            client.topicNames[oldId] = 'my-topic';
+
+            return client.fetchRequest(request('my-topic')).then(function (results) {
+                results[0].error.code.should.equal('InconsistentTopicId');
+                client.topicIds['my-topic'].should.equal(newId);
+                (client.refusedTopicIds['my-topic'] === undefined).should.equal(true);
+            });
+        });
     });
 
     function metadataWith(topicId) {
@@ -310,6 +348,39 @@ describe('Fetch topic ID fallback (IBP < 2.8)', function () {
                 clearTimeout(consumer._fetchTimeout);
                 consumer._updateSubscription.should.have.been.calledWith('my-topic', 0);
                 consumer.client.warn.callCount.should.equal(1);
+            });
+        });
+
+        it('should refresh quietly on UnknownTopicId, never as a stuck partition', function () {
+            var consumer = Object.create(BaseConsumer.prototype);
+            var errors = require('../lib/errors');
+            var round = 0;
+
+            consumer.options = { handlerConcurrency: 10, idleTimeout: 1000 };
+            consumer.idleTimeout = 1000;
+            consumer._fetchRound = 0;
+            consumer._stuck = {};
+            consumer._closed = true; // run _fetch by hand, no timer loop
+            consumer.subscriptions = { 'my-topic:0': { topic: 'my-topic', partition: 0, leader: 1, offset: 5 } };
+            consumer.client = {
+                fetchRequest: sinon.stub().returns(Promise.resolve([
+                    { topic: 'my-topic', partition: 0, error: errors.byName('UnknownTopicId') }
+                ])),
+                warn: sinon.spy(),
+                debug: sinon.spy(),
+                error: sinon.spy()
+            };
+            consumer._updateSubscription = sinon.stub().returns(Promise.resolve(null));
+
+            function next() {
+                round++;
+                return consumer._fetch().then(function () { return round < 6 ? next() : null; });
+            }
+
+            return next().then(function () {
+                consumer._updateSubscription.callCount.should.equal(6);
+                consumer.client.error.callCount.should.equal(0);
+                consumer.client.warn.callCount.should.equal(0);
             });
         });
 
