@@ -26,7 +26,9 @@ export interface GroupConsumerOptions {
       */
     maxWaitTime?: number;
     /**
-      * idleTimeout - timeout between fetch calls.
+      * idleTimeout - delay before the next fetch after a
+      * round that delivered nothing, failed or errored;
+      * none after one that moved an offset forward.
       * 
       * defaults to 1000ms
       */
@@ -85,6 +87,15 @@ export interface GroupConsumerOptions {
       */
     heartbeatTimeout?: number;
     /**
+      * revokeTimeout - budget in ms for waiting on the onPartitionsRevoked callback across one
+      * rebalance, shared rather than applied per drain: a cooperative rebalance can revoke in two
+      * phases within one heartbeat-suspended rejoin, so the first drain gets the full window and a
+      * later one gets whatever remains. Once spent, the callback is invoked but not awaited.
+      * 
+      * defaults to half of sessionTimeout
+      */
+    revokeTimeout?: number;
+    /**
       * retentionTime - offset retention time in ms.
       * 
       * defaults to 1 day (24 * 3600 * 1000)
@@ -107,7 +118,7 @@ export interface GroupConsumerOptions {
       * asyncCompression - boolean, use asynchronouse decompression 
       * instead of synchronous.
       * 
-      * defaults to false
+      * defaults to true
       */
     asyncCompression?: boolean;
     /**
@@ -148,6 +159,49 @@ export interface Strategy {
         weight?: number;
     }
     strategy?: Kafka.AbstractAssignmentStrategy;
+    /**
+      * cooperative - enable cooperative/incremental rebalancing (KIP-429), where only
+      * migrating partitions are revoked and unaffected partitions keep consuming.
+      *
+      * defaults to false (eager mode)
+      */
+    cooperative?: boolean;
+    /**
+      * onPartitionsRevoked - optional callback invoked with the partitions being revoked,
+      * on a cooperative rebalance, an eager rebalance and a full rejoin. The full-rejoin case
+      * only fires in cooperative mode, where ownedPartitions is tracked; in eager mode a full
+      * rejoin drains through its re-subscribe instead, still before any partition is re-fetched.
+      *
+      * If it returns a promise the rebalance waits for it before re-subscribing, so the
+      * callback can commit any in-flight work and avoid re-delivery of an already emitted
+      * batch. The wait is bounded by the `revokeTimeout` consumer option; if the callback
+      * rejects or times out, a warning is logged and the rebalance continues.
+      *
+      * The second argument is the time in ms this rebalance will wait for the returned promise.
+      * It is what remains of the shared `revokeTimeout` budget, which JoinGroup/SyncGroup also
+      * spend, so it can be well under `revokeTimeout`; 0 means the callback is not awaited. A
+      * callback that bounds its own drain should stay under it.
+      */
+    onPartitionsRevoked?: PartitionsRevokedHandler;
+    /**
+      * onPartitionsAssigned - optional callback invoked with the newly assigned partitions
+      * once they have been subscribed. Its return value is not awaited.
+      */
+    onPartitionsAssigned?: PartitionsChangedHandler;
+}
+
+
+export interface TopicPartition {
+    topic: string;
+    partition: number;
+}
+
+export interface PartitionsChangedHandler {
+    (partitions: TopicPartition[]): Promise<any> | void;
+}
+
+export interface PartitionsRevokedHandler {
+    (partitions: TopicPartition[], remainingMs: number): Promise<any> | void;
 }
 
 

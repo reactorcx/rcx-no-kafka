@@ -89,21 +89,14 @@ let result = await producer.send(messages, {
 
 ### Batching (grouping) produce requests
 
-Accumulate messages into single batch until their total size is >= 1024 bytes or 100ms timeout expires (overwrite Producer constructor options):
+Queue both sends together. The producer flushes when one partition reaches 1024 bytes of values or 100 ms elapse. Strings count as UTF-8 bytes.
 
 ```typescript
-await producer.send(messages, {
-  batch: {
-    size: 1024,
-    maxWait: 100
-  }
-});
-await producer.send(messages, {
-  batch: {
-    size: 1024,
-    maxWait: 100
-  }
-});
+const batch = { size: 1024, maxWait: 100 };
+await Promise.all([
+  producer.send(messages, { batch }),
+  producer.send(messages, { batch })
+]);
 ```
 
 Please note, that if you pass different options to the `send()` method then these messages will be grouped into separate batches:
@@ -189,8 +182,8 @@ return result;
     * `max` - maximum delay value, defaults to 3000ms
 * `codec` - compression codec, one of Kafka.COMPRESSION_NONE, Kafka.COMPRESSION_SNAPPY, Kafka.COMPRESSION_GZIP, Kafka.COMPRESSION_LZ4
 * `batch` - control batching (grouping) of requests
-  * `size` - group messages together into single batch until their total size exceeds this value, defaults to 16384 bytes. Set to 0 to disable batching.
-  * `maxWait` - send grouped messages after this amount of milliseconds expire even if their total size doesn't exceed `batch.size` yet, defaults to 10ms. Set to 0 to disable batching.
+  * `size` - flush when the values queued for one partition reach this many bytes. Defaults to 16384 bytes. Set to 0 to disable batching.
+  * `maxWait` - flush after this many milliseconds even if all partitions are below `batch.size`. Defaults to 10 ms. Set to 0 to disable batching.
 * `asyncCompression` - boolean, use asynchronouse compression instead of synchronous, defaults to `false`
 
 ## SimpleConsumer
