@@ -2367,7 +2367,9 @@ describe('Consumer loops (unit)', function () {
             sinon.stub(gc, '_runHeartbeat').returns(Promise.resolve());
             return gc._fullRejoin().then(function () {
                 gc.subscriptions.should.eql({});
-                gc._onPartitionsRevoked.args.should.eql([[[{ topic: 't', partition: 0 }]]]);
+                gc._onPartitionsRevoked.callCount.should.equal(1);
+                gc._onPartitionsRevoked.args[0][0].should.eql([{ topic: 't', partition: 0 }]);
+                gc._onPartitionsRevoked.args[0][1].should.be.a('number'); // remainingMs (CORE-4239)
             });
         });
 
