@@ -196,15 +196,15 @@ describe('Full rejoin drains previously-owned partitions before proceeding', fun
         });
     });
 
-    it('leaves subscriptions alone in eager mode, so the eager drain still sees them', function () {
-        // Guard against "fix" it by wiping self.subscriptions. ownedPartitions is only ever
-        // assigned in _updateSubscriptionsCooperative, so in eager mode it stays empty and the
-        // full-rejoin drain no-ops by design — the real eager drain is in _updateSubscriptions,
-        // which derives previousPartitions from Object.keys(self.subscriptions). Emptying that map
-        // here would silently disable drain-on-rejoin for every eager consumer.
-        var drainCalls = 0, eagerDrainSaw = null;
+    it('stops fetching and drains once in eager mode, before the rejoin', function () {
+        // ownedPartitions is only ever assigned in _updateSubscriptionsCooperative, so in eager
+        // mode every subscribed partition is treated as a stray: the full rejoin removes it from
+        // the fetch loop and drains it before JoinGroup, while memberId is still valid. The eager
+        // drain in _updateSubscriptions then finds nothing left, so the callback runs once.
+        var drainCalls = 0, eagerDrainSaw = null, memberIdAtDrain = null, subscribedAtRejoin = null;
 
         consumer._cooperative = false; // beforeEach sets it true for the other cases
+        consumer.memberId = 'member-1';
         consumer.subscriptions = helpers.inFlightSubscription(function () { return Promise.resolve(); }, 110, 0);
         consumer.ownedPartitions = [];
         consumer.fetchOffset = function (reqs) {
@@ -215,15 +215,44 @@ describe('Full rejoin drains previously-owned partitions before proceeding', fun
         consumer._onPartitionsRevoked = function (parts) {
             drainCalls += 1;
             eagerDrainSaw = parts;
+            memberIdAtDrain = consumer.memberId;
             return Promise.resolve();
         };
         consumer._rejoin = function () {
+            subscribedAtRejoin = Object.keys(consumer.subscriptions);
             return consumer._updateSubscriptions([{ topic: 'reward-topic', partitions: [0] }]);
         };
 
         return consumer._fullRejoin().then(function () {
             drainCalls.should.equal(1);
             eagerDrainSaw.should.deep.equal([{ topic: 'reward-topic', partition: 0 }]);
+            memberIdAtDrain.should.equal('member-1');
+            subscribedAtRejoin.should.deep.equal([]);
+        });
+    });
+
+    it('still drains eager partitions when the first coordinator lookup fails', function () {
+        // The first attempt removes the partitions from the fetch loop before the lookup fails;
+        // they are carried to the retry, so the drain is not skipped.
+        var attempts = 0, drained = null;
+
+        consumer._cooperative = false;
+        consumer.options.maxRejoinAttempts = 2;
+        consumer.subscriptions = helpers.inFlightSubscription(function () { return Promise.resolve(); }, 110, 0);
+        consumer.ownedPartitions = [];
+        consumer.client.updateGroupCoordinator = function () {
+            attempts++;
+            return attempts === 1 ? Promise.reject(new Error('no coordinator')) : Promise.resolve();
+        };
+        consumer._onPartitionsRevoked = function (parts) {
+            drained = parts;
+            return Promise.resolve();
+        };
+
+        return consumer._fullRejoin().then(function () {
+            attempts.should.equal(2);
+            drained.should.deep.equal([{ topic: 'reward-topic', partition: 0 }]);
+            consumer.subscriptions.should.deep.equal({});
         });
     });
 
